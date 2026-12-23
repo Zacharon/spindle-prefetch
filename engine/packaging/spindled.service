@@ -1,0 +1,72 @@
+# Exec-triggered prefetch daemon. Install (as root):
+#   install -m755 -o root -g root engine/target/release/spindled /usr/local/sbin/spindled
+#   install -d -m755 -o root -g root /var/lib/spindled /var/lib/spindled/profiles
+#   install -m644 -o root -g root engine/profiles/*.json /var/lib/spindled/profiles/
+#   install -m644 -o root -g root engine/packaging/spindled.service /etc/systemd/system/
+# (profiles must be root-owned and not group/world-writable, as must every
+#  directory above them, or `serve` refuses to load them)
+#   systemctl daemon-reload && systemctl enable --now spindled
+[Unit]
+Description=Spindle exec-triggered physical-order prefetch
+Documentation=https://github.com/Zacharon/spindle-prefetch
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/spindled serve --profiles /var/lib/spindled/profiles --calibration /var/lib/spindled/calibration.json
+Restart=on-failure
+RestartSec=10
+# Least privilege: load tracepoint programs, read any file it must prefetch,
+# lift the memlock limit for maps; CAP_FOWNER lets cachestat answer for
+# files it does not own (Linux 6.14+ restriction). Nothing else. Profiles are
+# only trusted from root-owned, root-only-writable directories (the default
+# --profiles path below); the daemon refuses to start otherwise.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH CAP_SYS_RESOURCE CAP_FOWNER
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH CAP_SYS_RESOURCE CAP_FOWNER
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+UMask=0077
+LimitCORE=0
+KeyringMode=private
+RemoveIPC=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# A profile may name any path; even root-authored ones must not be able to
+# warm credential stores. Missing paths just count as "missing" in the plan.
+InaccessiblePaths=-/root -/etc/shadow -/etc/gshadow -/etc/sudoers -/etc/sudoers.d -/etc/ssh -/etc/ssl/private
+SystemCallArchitectures=native
+# Allow-list: the normal service set plus what this daemon needs beyond it.
+# bpf and perf_event_open (@privileged / @debug) load and attach the
+# tracepoint programs, cachestat (not in any systemd group yet) and
+# readahead do the prefetching. open_by_handle_at is NOT needed by `serve`.
+# EPERM instead of SIGSYS so a missed syscall shows up as an error in the log.
+SystemCallFilter=@system-service
+SystemCallFilter=bpf perf_event_open cachestat readahead ioprio_set
+SystemCallErrorNumber=EPERM
+# Page cache the daemon reads in is charged to its cgroup; keep the limit
+# above the largest plan it will run (512 MiB) or prefetched pages evict
+# each other.
+MemoryMax=768M
+TasksMax=512
+LimitNOFILE=8192
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target
